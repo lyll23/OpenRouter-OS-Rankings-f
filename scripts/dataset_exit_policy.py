@@ -1,7 +1,12 @@
-"""Fail-closed exception for archived, quarantined session snapshot changes."""
+"""Fail-closed exceptions for archived, quarantined source defects.
+
+Only two verified cases may become warnings: a session-cost snapshot change
+during pagination, and duplicate apps on a known all-zero source day.
+"""
 import json
 from pathlib import Path
 from dataset_versions import batches, inspect_batch, safe_path
+from dataset_zero_usage import INDEX, verify_known_gap_duplicate
 
 
 def verified_warnings(root, report, validate):
@@ -23,6 +28,17 @@ def verified_warnings(root, report, validate):
             attempt = json.loads(safe_path(root, current['last_attempt']).read_bytes())
             if attempt.get('http_status') == 429:
                 continue
+        if current.get('endpoint') == 'app-rankings':
+            verify_known_gap_duplicate(root, current, validate)
+            index = json.loads((root / INDEX).read_bytes())
+            marked = [s for s in index['slices'] if s['task_id'] == failure['task_id']]
+            if (len(marked) != 1 or marked[0]['classification'] != 'known_source_gap'
+                    or marked[0]['research_eligible'] is not False
+                    or marked[0]['attempt_paths'] != current['pages'] + [current['last_attempt']]):
+                raise ValueError('source_gap_not_quarantined')
+            warnings.append('app-rankings source gap: every value is zero on ' + current['params']['end_date']
+                            + '; archived, marked unusable, not zero usage. Task ' + failure['task_id'])
+            continue
         if (current.get('endpoint') != 'session-cost' or current.get('status') != 'invalid_response'
                 or current.get('reason') != 'snapshot_changed_during_pagination'):
             raise ValueError('unhandled_failure')
@@ -39,7 +55,8 @@ def verified_warnings(root, report, validate):
                 or manifest['reasons'] != ['snapshot_changed_during_pagination']
                 or not all(p['integrity_valid'] for p in manifest['pages'])):
             raise ValueError('unsafe_warning_downgrade')
-        warnings.append(manifest['batch_id'])
+        warnings.append('session-cost snapshot inconsistent; archived and excluded from complete research data. Batch '
+                        + manifest['batch_id'])
     return warnings
 
 

@@ -14,6 +14,7 @@ EXACT = [('modality', v) for v in ['text','image','image_output','audio','tool_c
 WEEKLY = [('category',v) for v in RANK_CATEGORIES] + [('language_type',v) for v in ['natural','programming']]
 MAX_DAILY_REQUESTS = 450  # 50 reserved for the existing annual refresh / manual calls.
 EARLY_RETRY_TASKS = 10  # At most 20 requests for historical app slices; within the same lease.
+KNOWN_GAP_RETRY_DAYS = 90  # Same interval as other old empty source days.
 ERROR_STATES = frozenset(('source_error', 'deferred_error', 'invalid_response'))
 
 def encoded(x): return json.dumps(x, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
@@ -295,7 +296,13 @@ class Collector:
                 earlier=json.loads(gzip.decompress((self.root/audit['raw_path']).read_bytes()))
                 prior_ids.update(validate(earlier,endpoint,audit['params']))
             if prior_ids.intersection(current_ids):
-                outcome.update(status='invalid_response',retry_on=str(self.today+dt.timedelta(days=1)),reason='duplicate_identity_across_pages',last_attempt=record_path); break
+                outcome.update(status='invalid_response',retry_on=str(self.today+dt.timedelta(days=1)),reason='duplicate_identity_across_pages',last_attempt=record_path)
+                # Still a failed, unusable slice. Only stop asking daily for a verified source gap.
+                from dataset_zero_usage import verify_known_gap_duplicate
+                try: verify_known_gap_duplicate(self.root,outcome,validate)
+                except (ValueError,KeyError,TypeError,OSError,EOFError): pass
+                else: outcome['retry_on']=str(self.today+dt.timedelta(days=KNOWN_GAP_RETRY_DAYS))
+                break
             outcome['meta']=record.get('meta'); pages.append(record_path)
             outcome['rows']=sum(load_json(self.root/p,{})['rows'] for p in pages)
             if not paged or len(body['data'])<size:
@@ -326,6 +333,8 @@ class Collector:
         # Additive provenance only: never change raw attempts or completeness gates.
         from dataset_versions import index_session_cost
         index_session_cost(self.root, validate)
+        from dataset_zero_usage import write_index
+        write_index(self.root, self.state['tasks'], validate)
         return self.run
 
 def main():
@@ -337,8 +346,13 @@ def main():
             raise SystemExit('Current lease report missing or stale')
         code=exit_code(args.root,report,validate)
         if code == 1: raise SystemExit(1)
-        for batch in verified_warnings(args.root,report,validate):
-            print('::warning::session-cost snapshot inconsistent; archived and excluded from complete research data. Batch '+batch)
+        for warning in verified_warnings(args.root,report,validate):
+            print('::warning::'+warning)
+        from dataset_zero_usage import INDEX
+        index=load_json(Path(args.root)/INDEX,{})
+        suspected=sorted(d for d,v in index.get('days',{}).items() if v['classification']!='known_source_gap')
+        if suspected: print('::warning::All-zero app rankings on unreviewed source days; treat as missing: '+', '.join(suspected[:20])+f' ({len(suspected)} days)')
+        if index.get('unverified'): print(f"::warning::{len(index['unverified'])} archived app-rankings slices failed integrity checks; see {INDEX}")
         return
     if args.index_session_cost or args.session_cost_research:
         from dataset_versions import index_session_cost, session_cost_research

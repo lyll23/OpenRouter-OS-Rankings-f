@@ -105,3 +105,18 @@ force, automatic rebase, or relaxing the collector quality gates. A command
 exceeding the 180-second subprocess timeout fails safely rather than retrying.
 The existing failure recovery artifact and final source-warning verification
 remain in place. No request budget, data selection, or schedule is changed.
+
+## 应用榜单假零值标记（2026-12-24）
+
+源站在 2025-06-15 和 2025-07-15 返回的应用榜单用量全部为 0，trending 和
+`rankings-daily` 则为空。这是源站缺失，不是真实零用量。
+
+每次采集结束会从原始文件重新生成 `data/datasets/quality/app-rankings-zero-usage.json`：
+
+* `days`：按源日期汇总。`known_source_gap` 为已核实，`suspected_source_gap` 需人工核实。
+* `slices`：每个全零榜单的 `task_id`、查询参数、分页记录和 `research_eligible=false`。
+* `unverified`：未通过完整性校验的榜单，不代表它们是零用量。
+
+检查点中的 `complete` 只表示分页完整，**不表示用量有效**。做研究前必须按 `task_id`
+剔除 `slices` 中的榜单，并按缺失值处理。原因、判定条件和验证见
+[修改日志](change-log/2026-12-24-known-zero-usage-days.md)。
